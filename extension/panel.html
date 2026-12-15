@@ -30,10 +30,26 @@
   <div class="chathead">
     <button id="cPick" class="picker" aria-haspopup="listbox" aria-expanded="false"><span id="cPickT" class="pt">탭 고르기…</span><span class="caret">▾</span></button>
     <button id="cFollow" class="icon follow" aria-pressed="true" title="보는 탭 따라가기" aria-label="보는 탭 따라가기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3"/></svg></button>
+    <button id="cRes" class="icon resbtn" title="결과 — 긴 작업의 진행 파일" aria-label="결과 (진행 파일)" aria-expanded="false">결과<span id="cResN" class="badge" hidden></span></button>
     <button id="cLog" class="icon" title="이 탭의 작업 기록" aria-label="이 탭의 작업 기록">≡</button>
     <button id="cReset" class="icon" title="이 탭 대화 지우기" aria-label="대화 지우기">⟲</button>
   </div>
   <div id="cMenu" class="pickmenu" role="listbox" hidden></div>
+  <div id="resPane" class="respane" role="region" aria-label="결과" hidden>
+    <div class="reshead">
+      <select id="resFile" class="ssel resfile" aria-label="진행 파일"></select>
+      <span class="spacer"></span>
+      <button id="resBig" class="icon" type="button" title="크게 / 작게" aria-label="크게 / 작게">⤢</button>
+      <button id="resClose" class="icon" type="button" title="닫기" aria-label="결과 닫기">×</button>
+    </div>
+    <div class="resmeta"><span id="resInfo" class="meta-t"></span><span id="resNext" class="resnext" hidden></span></div>
+    <div class="resacts">
+      <button id="resCopy" class="btn small" type="button" title="탭으로 구분 — 엑셀·시트에 그대로 붙여 넣기">복사</button>
+      <button id="resCsv" class="btn small" type="button" title="UTF-8 CSV (엑셀에서 한글 그대로)">CSV 저장</button>
+      <button id="resPath" class="btn small ghost" type="button">경로 복사</button>
+    </div>
+    <div id="resBody" class="resbody"></div>
+  </div>
   <div id="msgs"></div>
   <div id="cModelMenu" class="mdlmenu" role="menu" hidden></div>
   <form id="cForm" autocomplete="off">
@@ -131,8 +147,9 @@
         <div class="srow"><span class="sl">Claude 추론 강도</span><span class="spacer"></span><select id="sChatEffort" class="ssel" aria-label="Claude 추론 강도"></select></div>
         <div class="srow" id="sCodexModelRow"><span class="sl">Codex 모델</span><span class="spacer"></span><select id="sCodexModel" class="ssel" aria-label="Codex 모델"></select></div>
         <div class="srow" id="sCodexEffortRow"><span class="sl">Codex 추론 강도</span><span class="spacer"></span><select id="sCodexEffort" class="ssel" aria-label="Codex 추론 강도"></select></div>
+        <div class="srow" id="sTimeoutRow" hidden><span class="sl">채팅 시간 제한</span><span class="spacer"></span><select id="sChatTimeout" class="ssel" aria-label="채팅 시간 제한"></select></div>
       </div>
-      <div class="sd smcphint">다음 질문부터 적용돼요. 채팅 입력칸 옆 ▾에서도 바꿀 수 있어요. 기본 = 평소 Claude Code / Codex 설정 그대로.</div>
+      <div class="sd smcphint">다음 질문부터 적용돼요. 채팅 입력칸 옆 ▾에서도 바꿀 수 있어요. 기본 = 평소 Claude Code / Codex 설정 그대로.<br>시간 제한을 넘기면 답이 멈춰요. "계속"이라고 보내면 이어서 해요.</div>
     </section>
     <section class="ssec" id="sMcpSec" hidden>
       <h3 class="vh"><span>채팅에서 쓸 도구(MCP)</span><span id="sv-chatMcpServers" class="ssaved">✓ 저장됨</span></h3>

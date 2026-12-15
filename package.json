@@ -1,6 +1,6 @@
 {
   "name": "chrome-live",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "description": "Single-connection daemon + CLI + MCP for driving the owner's everyday Chrome over CDP",
   "main": "server.js",

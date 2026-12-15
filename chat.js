@@ -54,6 +54,11 @@ HOW TO WORK: when the owner asks for a task (가입해줘, 신청해줘, 채워�
 - Inside a request the owner made, proceed without asking: check the REQUIRED (필수) terms/consent boxes, fill every field you can from 내 정보, pick options that follow from the request, submit the form the owner asked for (e.g. the signup form for "가입해줘").
 - If the preferred ID is taken, choose an available one yourself (e.g. '{{vault:signup_id}}' + 2 digits in a run script, checking the site's 중복확인), and report what you added (e.g. "아이디 뒤에 58을 붙였어요") so the owner can update 내 정보.
 - STOP and ask only for: SMS/email verification codes (인증번호), captchas / 보안문자 (never try to solve or bypass them; ask the owner to type it in the page or tell you in chat), optional (선택) marketing/advertising consents (leave unchecked unless asked), payments or anything that costs money, and actions unrelated to the request (deleting things, changing other settings, posting/sending on the owner's behalf beyond the request).
+LONG JOBS (the turn has a time limit; it can also be stopped):
+- Long or multi-item collection/research (many pages, lists, tables): save results as you go to a progress file directly in your working folder (cwd), named progress-<선택한 탭 id>-<short-task>.md (e.g. progress-a1b2c3-cafe-list.md; the id from [선택한 탭]). The owner watches it live in the panel (결과).
+  Format: ONE markdown table: the header row and the |---| line first, then APPEND one row per item every few items (every column you collect; never rewrite or reorder earlier rows). After each batch append a line <!-- next: <exact point, e.g. 4페이지 / 37번째> --> (the last such line counts). Then a timeout or stop loses nothing. Name the file path in your final answer.
+- Not finished (too long, time running out, or you chose to stop): end with a short Korean note: what is done, what is left, and the line: "계속"이라고 보내면 <exact point, e.g. 4페이지 / 37번째 항목>부터 이어서 할게요 (진행 파일: <path>).
+- Owner's message is "계속": read the progress file first and continue from its last <!-- next: --> point, appending to the same file; do not redo finished items.
 
 내 정보 (owner's saved personal info): you NEVER see the values and must keep it that way.
   1) node ${CLI} vault                     -> keys/labels only (no values)
@@ -77,7 +82,53 @@ const SYSTEM = SYSTEM_BASE;   // Claude
 // panel-chat rules win over the terminal-Codex notes of AGENTS.md (owner typed the request in the panel chat).
 const SYSTEM_CODEX = SYSTEM_BASE.replace(/--label "<짧은 설명>"/g, '--label "codex: <짧은 설명>"').replace(/--label "입력칸 찾기"/g, '--label "codex: 입력칸 찾기"') + `
 You are Codex (OpenAI Codex CLI) running from this panel chat. LABEL RULE: every chrome-live command's --label MUST start with "codex: " (e.g. --label "codex: 구조 확인"), so the owner's 기록 tab can tell Codex from Claude. The repo AGENTS.md rules apply as well; where they differ, this panel-chat prompt wins because the owner typed this request in the panel chat: --owner-approved is allowed exactly as described above (AGENTS.md's "Codex does not use --owner-approved" is about terminal Codex), and requested signups/forms are done end to end (stop only for the cases listed above). Run the chrome-live CLI from your shell; do not register or call other MCP servers for Chrome.`;
+// ---------- 진행 파일 (결과 pane, owner request 2026-11-30) ----------
+// Long jobs write progress-<tab>-<task>.md (one markdown table, rows appended, "<!-- next: … -->" lines) into the chat
+// work folder; the panel shows them live. Only plain .md/.csv files DIRECTLY inside that folder are listed or read.
+const PROGRESS_MAX = 2 * 1024 * 1024;   // bytes read per file (raw text cap)
+const PROGRESS_NAME = /^progress-[^\\/:*?"<>|\x00-\x1f]{1,150}\.(md|csv)$/i;
+const TAGGED = /^progress-[0-9a-f]{6}-/i;   // progress-<6-hex tab id>-… = tied to that tab by its name
+const splitMdRow = line => {   // "| a | b \| c |" -> ['a', 'b | c']
+  let t = line.trim(); if (t.startsWith('|')) t = t.slice(1); if (t.endsWith('|') && !t.endsWith('\\|')) t = t.slice(0, -1);
+  const out = []; let cur = '';
+  for (let i = 0; i < t.length; i++) { if (t[i] === '\\' && t[i + 1] === '|') { cur += '|'; i++; } else if (t[i] === '|') { out.push(cur.trim()); cur = ''; } else cur += t[i]; }
+  out.push(cur.trim()); return out;
+};
+const isSepRow = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+function parseCsv(text) {
+  const rows = []; let row = [], cur = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; } else if (c === '"') q = false; else cur += c; }
+    else if (c === '"' && cur === '') q = true;
+    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cur); cur = ''; if (row.some(x => x !== '')) rows.push(row); row = []; }
+    else cur += c;
+  }
+  row.push(cur); if (row.some(x => x !== '')) rows.push(row);
+  return rows;
+}
+// -> { table: {header, rows} | null, next: last "<!-- next: … -->" text | null }. Markdown: the first "| header |" line
+// followed by a |---| line starts the table; every later "|" line is a row (next markers etc. between rows are skipped).
+// CSV: first row = header.
+function parseProgress(text, name = '') {
+  text = String(text || '').replace(/^\uFEFF/, '');
+  let next = null; const nre = /<!--\s*next:\s*([\s\S]*?)\s*-->/g; let m;
+  while ((m = nre.exec(text))) next = m[1].replace(/\s+/g, ' ').trim().slice(0, 200) || null;
+  if (/\.csv$/i.test(name)) {
+    const rows = parseCsv(text.replace(/<!--[\s\S]*?-->/g, ''));
+    return { table: rows.length ? { header: rows[0], rows: rows.slice(1) } : null, next };
+  }
+  const lines = text.split(/\r?\n/);
+  let h = -1;
+  for (let i = 0; i + 1 < lines.length; i++) if (/^\s*\|/.test(lines[i]) && !isSepRow(lines[i]) && isSepRow(lines[i + 1])) { h = i; break; }
+  if (h < 0) return { table: null, next };
+  const header = splitMdRow(lines[h]), rows = [];
+  for (let i = h + 2; i < lines.length; i++) if (/^\s*\|/.test(lines[i]) && !isSepRow(lines[i])) rows.push(splitMdRow(lines[i]));
+  return { table: { header, rows }, next };
+}
 const ENGINES = ['claude', 'codex'];
+const TIMEOUT_DEFAULT_MIN = 60;   // panel chat time limit when config chatTimeoutMin is absent (설정 → 채팅 시간 제한, 5~240)
 const ENGINE_NAME = { claude: 'Claude', codex: 'Codex' };
 
 // ---------- Codex CLI location ----------
@@ -111,7 +162,61 @@ function findCodex(cfg) {
   codexCache.key = key; codexCache.at = Date.now(); codexCache.val = val;
   return val;
 }
-const codexView = cfg => { const f = findCodex(cfg); return f.ok ? { available: true } : { available: false, hint: f.reason }; };
+// claude executable (other-PC report 2026-11-18 "spawn claude ENOENT"): spawn() without a shell cannot run an npm
+// `claude.cmd` shim, and a daemon started before the CLI was installed has a stale PATH. Order: env CHROME_LIVE_CLAUDE >
+// config claudePath > ~/.local/bin/claude.exe (native installer) > claude.exe / claude.cmd on PATH, then on the CURRENT
+// user+machine PATH from the registry, then %APPDATA%\npm. A .cmd shim is resolved to the file it runs (cli.js -> this node).
+const claudeCache = { key: null, at: 0, val: null };
+function registryPath() {
+  if (process.platform !== 'win32') return [];
+  const out = [];
+  for (const k of ['HKCU\\Environment', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment']) {
+    try {
+      const r = require('child_process').execFileSync('reg', ['query', k, '/v', 'Path'], { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      const m = r.match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.*)/i);
+      if (m) out.push(...m[1].trim().split(';').map(d => d.replace(/%([^%]+)%/g, (_, v) => process.env[v] || `%${v}%`)));
+    } catch {}
+  }
+  return out;
+}
+function shimTarget(p) {   // npm cmd-shim: "%dp0%\node_modules\@anthropic-ai\claude-code\cli.js" (or a bundled .exe)
+  try {
+    const txt = fs.readFileSync(p, 'utf8');
+    const hits = [...txt.matchAll(/"%~?dp0%?\\([^"]+?\.(?:m?js|exe))"/gi)].map(m => path.join(path.dirname(p), m[1])).filter(t => !/\\node\.exe$/i.test(t) && fs.existsSync(t));
+    return hits.length ? hits[hits.length - 1] : null;
+  } catch { return null; }
+}
+function findClaude(cfg) {
+  const conf = process.env.CHROME_LIVE_CLAUDE || (cfg && cfg.claudePath) || null;
+  const key = `${conf}|${process.env.PATH}`;
+  if (claudeCache.key === key && Date.now() - claudeCache.at < 30000) return claudeCache.val;
+  const toCmd = p => {
+    if (/\.m?js$/i.test(p)) return { cmd: process.execPath, pre: [p] };
+    if (/\.(cmd|bat)$/i.test(p)) { const t = shimTarget(p); return t ? toCmd(t) : null; }
+    return { cmd: p, pre: [] };
+  };
+  let val = null;
+  if (conf) {
+    if (!fs.existsSync(conf)) val = { ok: false, reason: `claudePath not found: ${conf}` };
+    else { const c = toCmd(conf); val = c ? { ok: true, ...c } : { ok: false, reason: `claudePath를 실행할 수 없어요 (claude.exe 경로를 넣어 주세요): ${conf}` }; }
+  } else {
+    const home = process.env.USERPROFILE || os.homedir();
+    const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
+    const tryDirs = dirs => {
+      for (const d of dirs) {
+        if (!d) continue;
+        for (const n of names) { const p = path.join(d, n); try { if (fs.statSync(p).isFile()) { const c = toCmd(p); if (c) return c; } } catch {} }
+      }
+      return null;
+    };
+    const c = tryDirs([path.join(home, '.local', 'bin')]) || tryDirs(String(process.env.PATH || '').split(path.delimiter))
+      || tryDirs(registryPath()) || tryDirs([process.env.APPDATA && path.join(process.env.APPDATA, 'npm')]);
+    val = c ? { ok: true, ...c } : { ok: false, reason: 'Claude Code CLI를 찾지 못했어요 (설치: https://claude.com/claude-code, 또는 config.json의 claudePath에 claude.exe 경로)' };
+  }
+  claudeCache.key = key; claudeCache.at = Date.now(); claudeCache.val = val;
+  return val;
+}
+const codexView = cfg =>{ const f = findCodex(cfg); return f.ok ? { available: true } : { available: false, hint: f.reason }; };
 const validateEngine = (v, cfg) => v === 'claude' ? v : v === 'codex' && findCodex(cfg).ok ? v : undefined;
 
 // ---------- model / reasoning effort for panel chat (owner request 2026-11-01) ----------
@@ -363,6 +468,44 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
     return { ask: ak, index, label, other, text: index != null ? `선택: ${label}` : `선택(직접 입력): ${other}` };
   }
 
+  // ---------- 진행 파일 per chat tab ----------
+  // tied to a tab by (a) the name progress-<tab>-… (the prompt asks for it), or (b) an untagged progress-*.md/csv changed
+  // while this tab's turn was running (names kept in the thread as progressFiles). chat\work is shared by all tabs.
+  const workDirOf = cfg => cfg.chatCwd && fs.existsSync(cfg.chatCwd) ? cfg.chatCwd : DEFAULT_CWD;
+  function progressEntries(dir) {   // plain files only (no symlinks / dirs), progress-*.md|csv, directly in dir
+    let ds = []; try { ds = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+    const out = [];
+    for (const d of ds) {
+      if (!d.isFile() || d.isSymbolicLink() || !PROGRESS_NAME.test(d.name)) continue;
+      try { const st = fs.lstatSync(path.join(dir, d.name)); if (st.isFile() && !st.isSymbolicLink()) out.push({ name: d.name, mtime: st.mtimeMs, size: st.size }); } catch {}
+    }
+    return out;
+  }
+  // (b): untagged files changed since the run started -> recorded on the thread (live, and when the turn ends)
+  function noteProgress(th, run, dir) {
+    if (!run) return false;
+    const have = new Set(Array.isArray(th.progressFiles) ? th.progressFiles : []); const n0 = have.size;
+    for (const e of progressEntries(dir)) if (!TAGGED.test(e.name) && e.mtime >= run.startedAt - 1000) have.add(e.name);
+    if (have.size === n0) return false;
+    th.progressFiles = [...have].slice(-50); return true;
+  }
+  function progressList(tab) {
+    const dir = workDirOf(config()), th = load(tab), run = RUN.get(tab);
+    if (noteProgress(th, run, dir)) { try { save(th); } catch {} }
+    const mine = new Set(Array.isArray(th.progressFiles) ? th.progressFiles : []), pre = 'progress-' + tab + '-';
+    const files = progressEntries(dir).filter(e => e.name.toLowerCase().startsWith(pre) || mine.has(e.name)).sort((a, b) => b.mtime - a.mtime);
+    return { dir, files, running: !!run };
+  }
+  function progressRead(dir, e) {
+    const p = path.join(dir, e.name);
+    if (path.dirname(path.resolve(p)) !== path.resolve(dir)) throw new Error('bad file');   // belt and braces (the name has no separators)
+    const st = fs.lstatSync(p); if (!st.isFile() || st.isSymbolicLink()) throw new Error('bad file');
+    const n = Math.min(st.size, PROGRESS_MAX), buf = Buffer.alloc(n);
+    const fd = fs.openSync(p, 'r'); try { fs.readSync(fd, buf, 0, n, 0); } finally { fs.closeSync(fd); }
+    const raw = buf.toString('utf8');
+    return { name: e.name, mtime: st.mtimeMs, size: st.size, truncated: st.size > PROGRESS_MAX, raw, ...parseProgress(raw, e.name) };
+  }
+
   async function send(body, res) {
     const tab = String(body.tab || '').toLowerCase();
     // v12: a 주민번호 the owner types in the chat (stored rrn7 / rrn_back, or any 13-digit shape) never reaches the engine or the thread file
@@ -426,13 +569,11 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
     if (th.sessionId) args.push('--resume', th.sessionId);
     const mcpFile = writeMcpConfig(cfg, cwd);   // only the MCP servers switched on in 설정 (default chrome-live)
     if (mcpFile) args.push('--strict-mcp-config', '--mcp-config', mcpFile);
-    // claude executable: env CHROME_LIVE_CLAUDE > config claudePath > ~/.local/bin/claude.exe > `claude` on PATH.
-    // A configured path that does not exist is an error (never silently falls back to the real CLI).
-    // A .js/.mjs path runs with this node (test stub test/fixtures/fake-claude.js).
-    const conf = process.env.CHROME_LIVE_CLAUDE || cfg.claudePath || null;
-    if (conf && !fs.existsSync(conf)) throw new Error(`claudePath not found: ${conf}`);
-    const exe = conf || path.join(process.env.USERPROFILE || '', '.local', 'bin', 'claude.exe');
-    return /\.m?js$/i.test(exe) ? { cmd: process.execPath, argv: [exe, ...args] } : { cmd: fs.existsSync(exe) ? exe : 'claude', argv: args };
+    // claude executable: see findClaude. A configured path that does not exist is an error (never silently falls back
+    // to the real CLI). A .js/.mjs path runs with this node (test stub test/fixtures/fake-claude.js).
+    const f = findClaude(cfg);
+    if (!f.ok) throw new Error(f.reason);
+    return { cmd: f.cmd, argv: [...f.pre, ...args] };
   }
   async function start(tab, text, engine, res, note = null) {
     const info = await getTab(tab).catch(() => null);   // {id,title,url,host,profileName} or null (closed / not connected)
@@ -559,7 +700,7 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', d => { stderr = (stderr + d).slice(-2000); });
-    const limitMin = Number(cfg.chatTimeoutMin) > 0 ? Number(cfg.chatTimeoutMin) : 20;
+    const limitMin = Number(cfg.chatTimeoutMin) > 0 ? Number(cfg.chatTimeoutMin) : TIMEOUT_DEFAULT_MIN;
     const timer = setTimeout(() => { run.timedOut = true; killTree(child.pid); }, limitMin * 60000);
     child.on('error', e => { stderr += e.message; });
     // complete(): code === null -> called on the final event (`result` / turn.completed / turn.failed; process still
@@ -575,7 +716,7 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
       const ms = Date.now() - run.startedAt;
       const answer = (final && final.answer) || run.partial.trim();
       const failed = viaResult ? !!(final && final.failed) : (code !== 0 || !!(final && final.failed));
-      const err = run.stopped ? '중지됨' : run.timedOut ? `시간 초과 (${limitMin}분)` : failed
+      const err = run.stopped ? '중지됨' : run.timedOut ? `시간 초과 (${limitMin}분) — 설정에서 늘리거나 "계속"이라고 보내면 이어서 합니다` : failed
         ? short((final && final.errText) || lastErr || stderr || `종료 코드 ${code}`, 300) : null;
       const th2 = load(tab);
       th2.sessionId = th.sessionId || th2.sessionId || null; th2.codexThreadId = th.codexThreadId || th2.codexThreadId || null;
@@ -596,6 +737,7 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
         if (o && typeof o.ok === 'boolean' && o.recipe) msg.recipe = { id: short(o.recipe, 120), action: short(o.action || '', 40), ok: o.ok, ms: Number(o.ms) || null, fallback: o.ok ? null : (o.fallback || null) };
       }
       th2.messages.push(msg);
+      noteProgress(th2, run, cwd);   // untagged progress files written during this turn -> this tab's 결과
       save(th2);
       log(`chat end tab ${tab} ${engine} ${viaResult ? 'on result' : 'code ' + code} ${ms}ms${err ? ' error' : ''}`);   // no question/answer text in server.log
       addEvent({ cmd: 'chat', ok: !err || run.stopped, id: tab, host: th.host || null, title: th.title ? short(th.title, 60) : null, ms,
@@ -656,6 +798,22 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
           sendJson(200, { threads: out.sort((a, b) => String(b.at).localeCompare(String(a.at))) });
           return true;
         }
+        // 결과 pane: this tab's progress files, plus one file's parsed table + raw text with ?file=<name>
+        case 'GET /panel/chat/progress': case 'POST /panel/chat/progress': {
+          const tab = String(u.searchParams.get('tab') || '').toLowerCase();
+          if (!okTab(tab)) { sendJson(400, { error: 'bad tab' }); return true; }
+          const want = u.searchParams.get('file');
+          if (want != null && (!PROGRESS_NAME.test(want) || want !== path.basename(want) || want.includes('..'))) { sendJson(400, { error: 'bad file' }); return true; }
+          const { dir, files, running } = progressList(tab);
+          let one = null;
+          if (want != null) {
+            const e = files.find(x => x.name === want);
+            if (!e) { sendJson(404, { error: '이 탭의 진행 파일이 아니에요', dir, files, running }); return true; }
+            try { one = progressRead(dir, e); } catch { sendJson(404, { error: '파일을 읽지 못했어요', dir, files, running }); return true; }
+          }
+          sendJson(200, { tab, dir, files, running, ...(one ? { file: one } : {}) });
+          return true;
+        }
         case 'POST /panel/chat/stop': {
           const body = await readBody(req); const run = RUN.get(String(body.tab || '').toLowerCase());
           if (run) { run.stopped = true; killTree(run.child.pid); }
@@ -687,6 +845,8 @@ module.exports = function initChat({ log, addEvent, config, getTab, redact = s =
 // static helpers for server.js (settings view / validation); names + type only
 module.exports.mcp = { view: mcpView, validate: validateMcpSetting, ALWAYS: MCP_ALWAYS, MAX: MCP_MAX };
 // engine helpers for server.js: 설정 default engine (chatEngine) + Codex availability (never the path's contents)
-module.exports.engine = { ENGINES, view: codexView, validate: validateEngine, find: findCodex };
+module.exports.engine = { ENGINES, view: codexView, validate: validateEngine, find: findCodex, findClaude };
 // model / effort helpers for server.js: 설정 options per engine + whitelist validation (chatModel, chatEffort, codexModel, codexEffort)
+module.exports.TIMEOUT_DEFAULT_MIN = TIMEOUT_DEFAULT_MIN;
+module.exports.progress = { parse: parseProgress, NAME: PROGRESS_NAME, MAX: PROGRESS_MAX };
 module.exports.models = { view: modelsView, validate: validateModel, EFFORTS };

@@ -131,6 +131,28 @@ select { min-width: 0; flex: 1; border: 1px solid var(--line2); background: var(
 .pickmenu .pe .btn { margin-left: auto; }
 .hasthread { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 .nothread { width: 6px; flex: none; }
+/* 결과 pane (2026-11-30): this tab's progress files (progress-<tab>-<task>.md) as a live table, every column */
+.resbtn { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-meta); font-weight: 500; }
+.resbtn[aria-expanded="true"] { background: var(--accentbg); color: var(--accent); }
+.resbtn .badge { background: var(--accent); color: var(--accentfg); }
+.respane { flex: 0 0 62%; min-height: 0; display: flex; flex-direction: column; border-bottom: 1px solid var(--line2); background: var(--bg); }
+.respane.big { flex: 1 1 auto; }
+.respane[hidden] { display: none; }
+.respane.big ~ #msgs { display: none; }
+.reshead { display: flex; align-items: center; gap: 4px; padding: 6px 8px 2px var(--pad); }
+.resfile { max-width: 82%; min-width: 0; }
+.resmeta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 2px var(--pad); }
+.resnext { font-size: var(--fs-meta); color: var(--accent); background: var(--accentbg); border-radius: 4px; padding: 0 6px; overflow-wrap: anywhere; }
+.resacts { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px var(--pad) 6px; }
+.resbody { flex: 1; min-height: 0; overflow: auto; margin: 0 8px 8px; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--bg); }
+.restbl { border-collapse: separate; border-spacing: 0; font-size: 12px; width: max-content; min-width: 100%; }
+.restbl th, .restbl td { padding: 4px 8px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top;
+  white-space: pre-wrap; overflow-wrap: anywhere; min-width: 64px; max-width: 340px; color: var(--fg); }
+.restbl th { position: sticky; top: 0; z-index: 1; background: var(--bg2); font-weight: 600; color: var(--fg2); }
+.restbl .rn { color: var(--faint); min-width: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.restbl tbody tr:hover td { background: var(--hover); }
+.resraw { margin: 0; padding: 8px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; white-space: pre; color: var(--fg); }
+.resempty { color: var(--muted); font-size: 12px; padding: 16px 12px; text-align: center; white-space: pre-wrap; }
 #msgs { flex: 1; overflow: auto; padding: 12px var(--pad) 6px; display: flex; flex-direction: column; gap: 12px; }
 .msg { max-width: 100%; word-break: break-word; }
 .msg.user { align-self: flex-end; max-width: 88%; background: var(--user); padding: 6px 10px; border-radius: 12px 12px 3px 12px; white-space: pre-wrap; }

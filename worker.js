@@ -13,6 +13,12 @@ const endpoint = process.argv[2];
 // tabIdleDetachSec idle. 'all': old behaviour (browser-level auto-attach to every tab). Changeable live via IPC.
 const SET = { attachMode: 'on-demand', tabIdleDetachSec: 60 };
 try { Object.assign(SET, JSON.parse(process.argv[3] || '{}')); } catch {}
+// 추가 대상 (2026-11-26): an app-launched browser on its own 127.0.0.1 debug port (e.g. AI Office Console dc_publish).
+// That browser is driven by the app at the same time, so this worker never auto-attaches ('on-demand' forced, also on
+// live settings), never guesses the owner's Chrome profiles (Local State / window scan are the owner's Chrome, not this one),
+// and never opens tabs in it. The label names the window group in `tabs`.
+const EXTRA = typeof SET.extra === 'string' && SET.extra ? SET.extra.slice(0, 80) : null;
+if (EXTRA) SET.attachMode = 'on-demand';
 const CONNECT_TIMEOUT = 180000;   // waits for the owner to click "allow"
 const DEFAULT_TIMEOUT = 15000;
 const send = m => { try { process.send(m); } catch {} };
@@ -185,6 +191,7 @@ const USER_DATA = path.join(process.env.LOCALAPPDATA || '', 'Google/Chrome/User 
 const LOCAL_STATE = () => { const f = process.env.CHROME_LIVE_LOCAL_STATE; return f && fs.existsSync(f) ? f : path.join(USER_DATA, 'Local State'); };
 let profCache = { at: 0, data: null };
 function profileInfo(force = false) {
+  if (EXTRA) return { info: {}, open: [], lastActive: [] };   // not the owner's Chrome: no profile guessing
   let mt = 0; try { mt = fs.statSync(LOCAL_STATE()).mtimeMs; } catch {}
   if (!force && profCache.data && profCache.mt === mt && Date.now() - profCache.at < 60000) return profCache.data;
   let info = {}, open = [];
@@ -1032,6 +1039,7 @@ const commands = {
     return { id };
   },
   async open({ url = 'about:blank', background = false, timeout = DEFAULT_TIMEOUT, waitUntil, like, profile, remember, chatTab }) {
+    if (EXTRA) throw new Error(`refused: ${EXTRA} is an app-controlled window; chrome-live does not open tabs there (open without --like uses the owner's Chrome)`);
     if (waitUntil && !['load', 'domcontentloaded', 'commit', 'networkidle'].includes(waitUntil)) throw new Error(`bad --wait ${waitUntil}`);
     let targetId, how = 'default', remembered = null, launched = null;
     // 프로필 기억 (server.js passes the remembered profile for this site only when there is no --like/--profile)
@@ -1160,6 +1168,7 @@ async function eventMeta(args, data) {
   const letter = S.letters.get(ctx) || null;
   // 프로필 기억 only (server.js never puts these in events): folder, context, account hint + "looks like a login page" from the URL
   const hint = urlHints(url);
+  if (EXTRA) return { id, host: S.lastHost.get(tid) || null, profile: null, profileName: EXTRA, owned: S.owned.has(tid), title: trimTitle(S.lastTitle.get(tid)), extra: true };
   return { id, host: S.lastHost.get(tid) || null, profile: letter, profileName: (letter && S.profName.get(letter)) || null, owned: S.owned.has(tid),
     title: trimTitle(S.lastTitle.get(tid)), profileDir: (ctx && S.ctxDir.get(ctx)) || (letter && S.profDir.get(letter)) || null, ctx, ...hint };
 }
@@ -1176,7 +1185,7 @@ function urlHints(url) {
 process.on('message', async m => {
   if (m && m.type === 'settings') {   // from server.js when the owner changes 설정 (no reconnect needed)
     if (Number(m.tabIdleDetachSec) > 0) SET.tabIdleDetachSec = Number(m.tabIdleDetachSec);
-    if (['on-demand', 'all'].includes(m.attachMode)) {
+    if (['on-demand', 'all'].includes(m.attachMode) && !EXTRA) {
       try { if (S.bcdp) await setMode(m.attachMode); else SET.attachMode = m.attachMode; } catch (e) { log(`attachMode switch failed: ${e.message}`); }
     }
     for (const [tid, e] of S.pages) scheduleDetach(tid, e);

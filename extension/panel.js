@@ -395,6 +395,119 @@ function closePicker() { $('cMenu').hidden = true; $('cPick').setAttribute('aria
 $('cPick').onclick = ev => { ev.stopPropagation(); $('cMenu').hidden ? openPicker() : closePicker(); };
 document.addEventListener('click', ev => { if (!$('cMenu').hidden && !$('cMenu').contains(ev.target)) closePicker(); });
 document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('cMenu').hidden) { closePicker(); $('cPick').focus(); } });
+// ---------- 결과 (2026-11-30): this tab's progress files, live while the tab's turn runs or the pane is open ----------
+// GET-like POST /chat/progress?tab=&file= -> {dir, files:[{name,mtime,size}], file:{raw, table:{header,rows}|null, next}}.
+// Every column is shown; the table is rebuilt only when the file changed (rows appended -> only the new rows are added),
+// scroll position kept, follows the bottom only when the owner was already there.
+const RES = { open: false, file: '', files: [], dir: '', data: null, shown: null, busy: false, tab: '' };
+const resRunning = () => !!(chatTab && ((chatRun && chatRun.tab === chatTab) || (thread && thread.running)));
+function resCells(d) {   // -> {header, rows} with every row padded to the widest row (all columns, nothing cut)
+  if (!d || !d.table) return null;
+  const n = Math.max(d.table.header.length, ...d.table.rows.map(r => r.length));
+  const pad = r => { const a = r.slice(); while (a.length < n) a.push(''); return a; };
+  return { header: pad(d.table.header).map((h, i) => h || 'col' + (i + 1)), rows: d.table.rows.map(pad) };
+}
+async function resFetch() {
+  if (!chatTab || RES.busy) return;
+  const tab = chatTab; RES.busy = true;
+  const get = f => call('POST', '/chat/progress?tab=' + encodeURIComponent(tab) + (f ? '&file=' + encodeURIComponent(f) : ''));
+  try {
+    let want = RES.open ? RES.file : '', j;
+    try { j = await get(want); }
+    catch (e) { if (!want || !/진행 파일이 아니|읽지 못/.test(e.message)) throw e; want = RES.file = ''; j = await get(''); }   // file gone -> newest
+    if (RES.open && !want && j.files && j.files.length) { want = RES.file = j.files[0].name; j = await get(want); }   // pane open: newest first
+    if (tab !== chatTab) return;
+    RES.tab = tab; RES.files = j.files || []; RES.dir = j.dir || '';
+    RES.data = j.file || null;
+    resRender();
+  } catch (e) { if (RES.open && tab === chatTab) $('resInfo').textContent = '불러오기 실패: ' + e.message; }
+  finally { RES.busy = false; }
+}
+function resBadge() {
+  const n = RES.tab === chatTab ? RES.files.length : 0;
+  $('cResN').hidden = !n; $('cResN').textContent = n ? String(n) : '';
+  $('cRes').title = n ? '결과 — 진행 파일 ' + n + '개' : '결과 — 긴 작업의 진행 파일';
+}
+function resRender() {
+  resBadge();
+  if (!RES.open) return;
+  const sel = $('resFile'), fmt = t => new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const items = RES.files.map(f => [f.name, f.name + ' · ' + fmt(f.mtime)]);
+  fillSelectOpts(sel, items.length ? items : [['', '진행 파일 없음']]);
+  sel.value = RES.file || ''; sel.disabled = !items.length;
+  const d = RES.data && RES.data.name === RES.file ? RES.data : null;
+  for (const b of ['resCopy', 'resCsv', 'resPath']) $(b).disabled = !d;
+  const body = $('resBody');
+  if (!d) {
+    $('resNext').hidden = true;
+    $('resInfo').textContent = RES.dir ? '작업 폴더: ' + RES.dir : '';
+    if (RES.shown !== 'empty') { body.textContent = ''; body.append(el('div', 'resempty', '아직 이 탭의 진행 파일이 없어요.\n여러 페이지·목록을 모으는 긴 작업이면 Claude/Codex가 progress-<탭>-<작업>.md 에 표로 쌓아 가고, 여기서 실시간으로 보여요.')); RES.shown = 'empty'; }
+    return;
+  }
+  const cells = resCells(d);
+  $('resInfo').textContent = (cells ? cells.rows.length + '행 · ' + cells.header.length + '열' : '표 형식 아님') + ' · ' + fmt(d.mtime) + (d.truncated ? ' · 앞 2MB만' : '') + (resRunning() ? ' · 진행 중' : '');
+  $('resNext').hidden = !d.next; $('resNext').textContent = d.next ? '"계속" → ' + d.next : '';
+  const sig = d.name + '|' + d.mtime + '|' + d.size;
+  if (RES.shown === sig) return;
+  const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 24, top = body.scrollTop, left = body.scrollLeft;
+  const prev = body.__res;
+  if (cells && prev && prev.name === d.name && prev.head === JSON.stringify(cells.header) && cells.rows.length >= prev.n
+      && JSON.stringify(cells.rows.slice(0, prev.n)) === prev.rowsJson) {
+    const tb = body.querySelector('tbody');   // rows only appended: add the new ones, nothing else moves
+    for (let i = prev.n; i < cells.rows.length; i++) tb.append(resRow(cells.rows[i], i));
+  } else {
+    body.textContent = '';
+    if (cells) {
+      const t = el('table', 'restbl'), th = el('thead'), hr = el('tr'), tb = el('tbody');
+      hr.append(el('th', 'rn', '#')); for (const h of cells.header) hr.append(el('th', null, h));
+      th.append(hr); cells.rows.forEach((r, i) => tb.append(resRow(r, i))); t.append(th, tb); body.append(t);
+    } else body.append(el('pre', 'resraw', d.raw || ''));
+  }
+  body.__res = cells ? { name: d.name, head: JSON.stringify(cells.header), n: cells.rows.length, rowsJson: JSON.stringify(cells.rows) } : null;
+  if (prev && prev.name !== d.name) { body.scrollTop = 0; body.scrollLeft = 0; }
+  else if (atBottom && RES.shown && RES.shown !== 'empty') { body.scrollTop = body.scrollHeight; body.scrollLeft = left; }
+  else { body.scrollTop = top; body.scrollLeft = left; }
+  RES.shown = sig;
+}
+function resRow(r, i) { const tr = el('tr'); tr.append(el('td', 'rn', String(i + 1))); for (const c of r) tr.append(el('td', null, c)); return tr; }
+function resOpen(on) {
+  RES.open = on; $('resPane').hidden = !on; $('cRes').setAttribute('aria-expanded', String(on));
+  if (on) { RES.shown = null; $('resBody').__res = null; resRender(); resFetch(); }
+}
+function resReset() {   // chat tab changed
+  RES.file = ''; RES.files = []; RES.data = null; RES.shown = null; RES.tab = chatTab; $('resBody').__res = null; $('resBody').textContent = '';
+  resBadge(); if (chatTab) resFetch(); else resRender();
+}
+$('cRes').onclick = () => resOpen(!RES.open);
+$('resClose').onclick = () => resOpen(false);
+$('resBig').onclick = () => $('resPane').classList.toggle('big');
+$('resFile').onchange = () => { RES.file = $('resFile').value; RES.shown = null; resFetch(); };
+const resTable = () => { const d = RES.data && RES.data.name === RES.file ? RES.data : null; const c = resCells(d); return { d, c }; };
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {}
+  const ta = el('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.append(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch {} ta.remove(); return ok;
+}
+$('resCopy').onclick = async () => {
+  const { d, c } = resTable(); if (!d) return;
+  const tsv = c ? [c.header, ...c.rows].map(r => r.map(x => String(x).replace(/[\t\r\n]+/g, ' ')).join('\t')).join('\r\n') : d.raw;
+  toast(await copyText(tsv) ? (c ? '복사했어요 (' + c.rows.length + '행) — 엑셀·시트에 붙여 넣으세요' : '복사했어요') : '복사하지 못했어요');
+};
+$('resCsv').onclick = () => {
+  const { d, c } = resTable(); if (!d) return;
+  const q = x => { const s = String(x); return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const csv = c ? [c.header, ...c.rows].map(r => r.map(q).join(',')).join('\r\n') : d.raw;
+  const url = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' }));
+  const a = el('a'); a.href = url; a.download = d.name.replace(/\.(md|csv)$/i, '') + '.csv'; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+};
+$('resPath').onclick = async () => {   // no "open folder" in the daemon (no shell from the panel): copy the path instead
+  const { d } = resTable(); if (!d || !RES.dir) return;
+  const p = RES.dir.replace(/[\\/]+$/, '') + '\\' + d.name;
+  toast(await copyText(p) ? '경로를 복사했어요: ' + p : p);
+};
+// every ~3 s while this tab's turn runs or the pane is open; nothing while the panel is hidden / on another view
+setInterval(() => { if (document.hidden || view !== 'chat' || !chatTab) return; if (RES.open || resRunning()) resFetch(); }, 3000);
 $('cLog').onclick = () => { if (chatTab) showLogFor(chatTab); else setView('log'); };
 
 // ---------- chat ----------
@@ -619,6 +732,7 @@ function answerAsk(c, a, ans, label) {
 let thread = null;
 async function loadThread() {
   const box = $('msgs'); box.textContent = ''; thread = null; engineSel = null;
+  if (RES.tab !== chatTab || !RES.files.length) resReset();
   renderChatControls();
   if (!chatTab) { box.append(el('div', 'chatempty', '위에서 대화할 탭을 고르세요.')); return; }
   try { thread = await call('POST', `/chat/thread?tab=${encodeURIComponent(chatTab)}`); } catch (e) { box.append(el('div', 'chatempty', '불러오기 실패: ' + e.message)); return; }
@@ -697,7 +811,7 @@ async function stream(path, body, tab) {
       box.scrollTop = box.scrollHeight;
       try { thread = await call('POST', `/chat/thread?tab=${encodeURIComponent(tab)}`); if (!chatRun) engineSel = thread.engine === 'codex' ? 'codex' : 'claude'; } catch {}
     }
-    renderChatControls(); pollTabs(); if (chatTab === tab) refreshAskCards();
+    renderChatControls(); pollTabs(); if (chatTab === tab) { refreshAskCards(); resFetch(); }   // 결과: rows written just before the turn ended
   }
 }
 $('cForm').onsubmit = ev => {
@@ -1187,7 +1301,21 @@ function renderModelSetting() {
     sel.value = sdata[key] || '';
     if (eng === 'codex') sel.disabled = !codexOk;
   }
+  renderTimeoutSetting();
 }
+// 채팅 시간 제한 (chatTimeoutMin, owner request 2026-11-30): a select of minutes; a configured value off the list is kept as an option
+const TIMEOUT_OPTS = [20, 40, 60, 120, 180];
+function renderTimeoutSetting() {
+  const cur = Number(sdata && sdata.chatTimeoutMin), has = Number.isInteger(cur) && cur > 0;
+  $('sTimeoutRow').hidden = !has; if (!has) return;
+  const list = TIMEOUT_OPTS.includes(cur) ? TIMEOUT_OPTS : [...TIMEOUT_OPTS, cur].sort((a, b) => a - b);
+  fillSelectOpts($('sChatTimeout'), list.map(m => [String(m), m >= 60 && m % 60 === 0 ? `${m / 60}시간` : `${m}분`]));
+  $('sChatTimeout').value = String(cur);
+}
+$('sChatTimeout').onchange = async () => {
+  await saveSetting('chatTimeoutMin', Number($('sChatTimeout').value));
+  const t = $('sv-models'); t.classList.add('show'); setTimeout(() => t.classList.remove('show'), 1300);
+};
 function fillSelectOpts(sel, items) {
   const sig = items.map(x => x.join('\u0002')).join('\u0001');
   if (sel.dataset.sig === sig) return;

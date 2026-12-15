@@ -143,6 +143,8 @@ const SETTING_RULES = {
   chatEffort: v => CHAT_MODELS.validate('chatEffort', v, config()),
   codexModel: v => CHAT_MODELS.validate('codexModel', v, config()),
   codexEffort: v => CHAT_MODELS.validate('codexEffort', v, config()),
+  // panel chat time limit in minutes (owner request 2026-11-30; default 60 in chat.js)
+  chatTimeoutMin: v => Number.isInteger(v) && v >= 5 && v <= 240 ? v : undefined,
   // 레시피 (docs\recipes\PRD.md, owner decision 2026-11-01): background tidy-up after slow turns, default on
   recipeAutoWrite: v => typeof v === 'boolean' ? v : undefined,
   recipeMinTurnSec: v => Number.isInteger(v) && v >= 10 && v <= 600 ? v : undefined,
@@ -153,6 +155,7 @@ const SETTING_RULES = {
 };
 const RECIPE_DEFAULTS = { recipeAutoWrite: true, recipeMinTurnSec: 60, recipeMinTools: 5, recipeDailyMax: 5, recipeWriterModel: 'sonnet', traceKeepDays: 14 };
 const CHAT_MODELS = require('./chat.js').models;
+const CHAT_TIMEOUT_DEFAULT = require('./chat.js').TIMEOUT_DEFAULT_MIN;
 const CHAT_MCP = require('./chat.js').mcp;
 const CHAT_ENGINE = require('./chat.js').engine;
 const chatCwdOf = c => c.chatCwd && fs.existsSync(c.chatCwd) ? c.chatCwd : path.join(__dirname, 'chat', 'work');
@@ -162,6 +165,7 @@ function settingsView() { const c = config(); return { daemon: buildInfo(), atta
   chatEngine: CHAT_ENGINE.ENGINES.includes(c.chatEngine) ? c.chatEngine : 'claude', codex: CHAT_ENGINE.view(c),   // codex: {available, hint?}
   chatFollowActiveTab: c.chatFollowActiveTab !== false,
   chatModel: c.chatModel || '', chatEffort: c.chatEffort || '', codexModel: c.codexModel || '', codexEffort: c.codexEffort || '',
+  chatTimeoutMin: SETTING_RULES.chatTimeoutMin(c.chatTimeoutMin) !== undefined ? c.chatTimeoutMin : CHAT_TIMEOUT_DEFAULT,
   models: CHAT_MODELS.view(c),   // {claude:{models,efforts}, codex:{models,efforts}} as [{value,label}] ('' = 기본)
   ...Object.fromEntries(Object.entries(RECIPE_DEFAULTS).map(([k, d]) => [k, c[k] != null && SETTING_RULES[k](c[k]) !== undefined ? c[k] : d])) }; }
 function workerSettings() { const c = config(); return { attachMode: c.attachMode, tabIdleDetachSec: c.tabIdleDetachSec }; }
@@ -174,7 +178,7 @@ function saveSettings(body) {
     if (v === undefined) bad.push(k); else cur[k] = v;
   }
   const RANGE = { attachMode: 'on-demand|all', disconnectAfterIdleSec: '0~86400', idleMinutes: '0~1440', tabIdleDetachSec: '5~3600', chatMcpServers: `Claude 설정에 있는 MCP 서버 이름 배열, 최대 ${CHAT_MCP.MAX}개`, chatEngine: 'claude|codex (codex는 Codex CLI가 있을 때만)', chatFollowActiveTab: 'true|false',
-    chatModel: "''|opus|sonnet|haiku", chatEffort: "''|low|medium|high", codexModel: "''|Codex 모델 목록", codexEffort: "''|low|medium|high",
+    chatModel: "''|opus|sonnet|haiku", chatEffort: "''|low|medium|high", codexModel: "''|Codex 모델 목록", codexEffort: "''|low|medium|high", chatTimeoutMin: '5~240 (분, 정수)',
     recipeAutoWrite: 'true|false', recipeMinTurnSec: '10~600', recipeMinTools: '2~30', recipeDailyMax: '0~50', recipeWriterModel: 'sonnet|haiku|codex (codex는 Codex CLI가 있을 때만)', traceKeepDays: '1~60' };
   if (bad.length) throw new Error(`invalid setting: ${bad.map(k => Object.prototype.hasOwnProperty.call(RANGE, k) ? `${k} (허용 ${RANGE[k]})` : k).join(', ')}`);
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(cur));
@@ -287,6 +291,133 @@ async function ensureConnected() {
   if (W.state !== 'connected') throw new Error(`could not connect to Chrome (${W.state}${W.lastError ? ': ' + W.lastError : ''}). If the owner did not click 허용, ask them and retry.`);
 }
 
+// ---------- 추가 대상 (2026-11-26): app-launched browsers on their own 127.0.0.1 debug port ----------
+// e.g. AI Office Console's dc_publish window (Playwright/Patchright, launched with --remote-debugging-port). Sources:
+//   config.extraEndpoints   [{ port, label }] (or bare port numbers)
+//   config.extraTargetsFiles [path]  JSON { targets: [{ port, label, profile, appPid }] } written by that app (removed on close)
+// Each target gets its OWN worker.js (separate from W = the owner's Chrome, which is untouched): attachMode forced on-demand,
+// no profile guessing, no open. Only 127.0.0.1 ports; a file entry whose appPid is dead is ignored; the endpoint must answer
+// /json/version with a ws://127.0.0.1:<port>/devtools/browser/ url. No allow prompt (that is only the owner Chrome's toggle).
+// Tab ids are routed by the listing that showed them (XID); a paused daemon (pause) drops these too.
+const X = new Map();     // port -> { port, label, profile, child, state, rid, pending, waiting, lastError, owned }
+const XID = new Map();   // shown tab id (lowercase) -> port
+const pidAlive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const okPort = p => Number.isInteger(p) && p >= 1024 && p <= 65535;
+function extraTargets() {
+  const c = config(), out = new Map();
+  for (const e of Array.isArray(c.extraEndpoints) ? c.extraEndpoints : []) {
+    const port = typeof e === 'number' ? e : e && Number(e.port);
+    if (okPort(port)) out.set(port, { port, label: clean(e && e.label, 60) || `포트 ${port}`, profile: null });
+  }
+  for (const f of Array.isArray(c.extraTargetsFiles) ? c.extraTargetsFiles : []) {
+    if (typeof f !== 'string' || !f) continue;
+    let j; try { j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '')); } catch { continue; }
+    for (const t of Array.isArray(j && j.targets) ? j.targets : []) {
+      if (!t || !okPort(t.port) || out.has(t.port)) continue;
+      if (Number.isInteger(t.appPid) && t.appPid > 0 && !pidAlive(t.appPid)) continue;   // the app is gone: stale entry
+      out.set(t.port, { port: t.port, label: clean(t.label, 60) || `포트 ${t.port}`, profile: clean(t.profile, 60) });
+    }
+  }
+  return out;
+}
+function xEndpoint(port) {
+  return new Promise(resolve => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/json/version', timeout: 1500 }, res => {
+      let s = ''; res.on('data', d => { s += d; if (s.length > 65536) req.destroy(); });
+      res.on('end', () => { try { const u = JSON.parse(s).webSocketDebuggerUrl; resolve(typeof u === 'string' && u.startsWith(`ws://127.0.0.1:${port}/devtools/browser/`) ? u : null); } catch { resolve(null); } });
+    });
+    req.on('timeout', () => req.destroy()); req.on('error', () => resolve(null));
+  });
+}
+function xKill(x, reason) {
+  if (!x.child) return;
+  log(`extra ${x.port}: dropping CDP connection (${reason})`);
+  try { x.child.kill(); } catch {}
+}
+function xConnect(x) {
+  if (x.child && x.state === 'connected') return Promise.resolve();
+  if (x.waiting) return x.waiting;
+  x.waiting = (async () => {
+    const ep = await xEndpoint(x.port);
+    if (!ep) { x.state = 'unreachable'; x.lastError = `127.0.0.1:${x.port} 응답 없음`; return; }
+    x.state = 'connecting'; x.lastError = null;
+    const child = fork(path.join(__dirname, 'worker.js'), [ep, JSON.stringify({ attachMode: 'on-demand', tabIdleDetachSec: config().tabIdleDetachSec, owned: [...x.owned], extra: x.label })],
+      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], windowsHide: true });
+    x.child = child;
+    await new Promise(resolve => {
+      const t = setTimeout(() => { if (x.state === 'connecting') { x.state = 'failed'; x.lastError = 'connect timeout'; try { child.kill(); } catch {} } resolve(); }, 15000);
+      child.on('message', m => {
+        if (m.type === 'log') log(`  [extra ${x.port}] ${m.msg}`);
+        else if (m.type === 'owned') { if (m.on) x.owned.add(m.targetId); else x.owned.delete(m.targetId); }
+        else if (m.type === 'connected') { x.state = 'connected'; log(`extra ${x.port} (${x.label}): connected in ${m.ms}ms`); clearTimeout(t); resolve(); }
+        else if (m.type === 'failed') { x.state = 'failed'; x.lastError = m.error; log(`extra ${x.port}: connect failed: ${m.error}`); clearTimeout(t); resolve(); }
+        else if (m.type === 'reply') { const p = x.pending.get(m.rid); if (p) { x.pending.delete(m.rid); p(m); } }
+      });
+      child.on('exit', () => {
+        if (x.child === child) { x.child = null; if (x.state === 'connected' || x.state === 'connecting') x.state = 'idle'; }
+        for (const [rid, p] of x.pending) { x.pending.delete(rid); p({ ok: false, error: `connection to ${x.label} dropped (window closed?)` }); }
+        clearTimeout(t); resolve();
+      });
+    });
+  })().finally(() => { x.waiting = null; });
+  return x.waiting;
+}
+function xSync() {
+  const want = isPaused() ? new Map() : extraTargets();
+  for (const [port, x] of X) if (!want.has(port)) { xKill(x, 'target gone'); X.delete(port); for (const [id, p] of XID) if (p === port) XID.delete(id); }
+  for (const [port, t] of want) {
+    const x = X.get(port);
+    if (!x) X.set(port, { ...t, child: null, state: 'idle', rid: 0, pending: new Map(), waiting: null, lastError: null, owned: new Set() });
+    else { x.profile = t.profile; if (x.label !== t.label) { x.label = t.label; xKill(x, 'label changed'); } }   // new window on a reused port
+  }
+}
+async function xSend(x, cmd, args = {}) {
+  await xConnect(x);
+  if (!(x.child && x.state === 'connected')) throw new Error(`${x.label} (127.0.0.1:${x.port})에 연결하지 못했어요: ${x.state}${x.lastError ? ' — ' + x.lastError : ''}`);
+  const rid = ++x.rid, wait = (args.timeout || 15000) + 5000;
+  return new Promise(resolve => {
+    const t = setTimeout(() => { x.pending.delete(rid); resolve({ ok: false, error: `worker did not answer in ${wait}ms (${cmd})` }); }, wait);
+    x.pending.set(rid, m => { clearTimeout(t); resolve(m); });
+    x.child.send({ type: 'cmd', rid, cmd, args });
+  });
+}
+// listings of every extra target (errors per target, never thrown). mainIds: ids the owner's Chrome shows (collision -> longer id)
+async function extraTabs(mainIds = new Set()) {
+  xSync();
+  return Promise.all([...X.values()].map(async x => {
+    const base = { port: x.port, label: x.label, profile: x.profile };
+    try {
+      const m = await xSend(x, 'tabs', {});
+      if (!m.ok) throw new Error(m.error);
+      for (const [id, p] of XID) if (p === x.port) XID.delete(id);
+      const tabs = [...m.data.windows.flatMap(w => w.tabs), ...m.data.hidden];
+      for (const t of tabs) { if (mainIds.has(t.id)) t.id = t.targetId.slice(0, 10).toLowerCase(); XID.set(t.id, x.port); }
+      return { ...base, ok: true, ms: m.data.ms, windows: m.data.windows, hidden: m.data.hidden };
+    } catch (e) { return { ...base, ok: false, error: clean(e.message, 200) }; }
+  }));
+}
+// the extra target that showed this tab id (one refresh of the listings when unknown and extras exist)
+async function extraFor(id) {
+  if (typeof id !== 'string' || !id || isPaused()) return null;
+  const k = id.toLowerCase();
+  if (!XID.has(k)) {
+    xSync(); if (!X.size) return null;
+    const miss = XMISS.get(k); if (miss && Date.now() - miss < 30000) return null;   // an owner-Chrome id checked a moment ago
+    await extraTabs();
+    if (!XID.has(k)) { XMISS.set(k, Date.now()); if (XMISS.size > 500) XMISS.delete(XMISS.keys().next().value); }
+  }
+  const p = XID.get(k); return p != null ? X.get(p) || null : null;
+}
+const XMISS = new Map();   // ids not found in any app window at the last refresh (-> owner's Chrome) -> time
+async function tabsAll(a = {}) {
+  let r, mainErr = null;
+  try { r = await forward('tabs', a); }   // the owner's Chrome, exactly as before
+  catch (e) { xSync(); if (!X.size) throw e; mainErr = e.message; r = { ms: 0, profiles: [], windows: [], hidden: [], others: {}, closedProfiles: [] }; }
+  const mainIds = new Set([...r.windows.flatMap(w => w.tabs), ...r.hidden].map(t => t.id));
+  const extra = await extraTabs(mainIds);
+  return { ...r, ...(mainErr ? { mainError: mainErr } : {}), ...(extra.length ? { extra } : {}) };
+}
+
 async function forward(cmd, args = {}) {
   if (!LOGGED_CMDS.has(cmd)) return forwardRaw(cmd, args);
   const t0 = Date.now(); const ev = { cmd, label: clean(args.label, 80), id: typeof args.id === 'string' ? args.id.slice(0, 32) : null };
@@ -308,12 +439,12 @@ async function forward(cmd, args = {}) {
     }
     const d = await forwardRaw(cmd, a);
     addEvent({ ...ev, ...pickMeta(d.__meta), ...inputsMeta(d.__meta, subs), ok: true, ms: Date.now() - t0 });
-    profSeen(d.__meta); try { pmem.learn(cmd, true, d.__meta); } catch (err) { log(`profile memory: ${err.message}`); }   // 프로필 기억: successes only
+    if (!(d.__meta && d.__meta.extra)) { profSeen(d.__meta); try { pmem.learn(cmd, true, d.__meta); } catch (err) { log(`profile memory: ${err.message}`); } }   // 프로필 기억: successes only (never app windows)
     return vault.redactDeep(d.value);
   } catch (e) {
     e.message = vault.redact(String(e.message));
     addEvent({ ...ev, ...pickMeta(e.meta), ...inputsMeta(e.meta, subs), ok: false, ms: Date.now() - t0, err: clean(String(e.message).split(/\r?\n| \| /)[0], 160) });
-    profSeen(e.meta);
+    if (!(e.meta && e.meta.extra)) profSeen(e.meta);
     throw e;
   }
 }
@@ -380,6 +511,15 @@ for (const e of EV.list) if (e.id) rememberTab(e.id, e);
 
 async function forwardRaw(cmd, args = {}, opt = {}) {
   const logged = LOGGED_CMDS.has(cmd) && !opt.quiet;
+  // 추가 대상: a tab id (or --like) shown in an app-window group goes to that window's own worker
+  if (!opt.quiet && cmd !== 'tabs' && cmd !== 'diag') {
+    const x = await extraFor(typeof args.id === 'string' ? args.id : typeof args.like === 'string' ? args.like : null);
+    if (x) {
+      const reply = await xSend(x, cmd, args);
+      if (!reply.ok) { const err = new Error(reply.error); err.meta = reply.meta; throw err; }
+      return logged ? { value: reply.data, __meta: reply.meta } : reply.data;
+    }
+  }
   if (opt.quiet) { if (!(W.child && W.state === 'connected')) throw new Error('not connected'); }   // never connects, never counts as work
   else await ensureConnected();
   if (!opt.quiet) W.lastUse = Date.now();
@@ -396,6 +536,7 @@ async function forwardRaw(cmd, args = {}, opt = {}) {
 }
 
 function tick() {
+  try { xSync(); } catch (e) { log(`extra targets: ${e.message}`); }   // 추가 대상: drop closed windows (all of them while paused)
   const ep = readEndpoint();
   const cfg = config();
   if (W.endpoint && ep !== W.endpoint) W.owned.clear();   // new Chrome session: old target ids mean nothing
@@ -417,6 +558,7 @@ const local = {
     return { state: W.state, attached: !!W.child && W.state === 'connected', paused: isPaused(), connectedAt: W.connectedAt,
       lastError: W.lastError, lastDrop: W.lastDrop, idleMinutes: cfg.idleMinutes, disconnectAfterIdleSec: cfg.disconnectAfterIdleSec,
       idleForSec: W.child ? Math.round((Date.now() - W.lastUse) / 1000) : null, chromeDebugPort: !!readEndpoint(), pid: process.pid,
+      ...(X.size ? { extra: [...X.values()].map(x => ({ port: x.port, label: x.label, state: x.state, ...(x.lastError ? { lastError: x.lastError } : {}) })) } : {}),
       ...buildInfo() };
   },
   async pause(_, by) {
@@ -445,7 +587,7 @@ const local = {
     await ensureConnected();
     return local.status();
   },
-  async tabsText(a = {}) { return formatTabs(await forward('tabs', { runId: a.runId })); },
+  async tabsText(a = {}) { return formatTabs(await tabsAll(a)); },
   // 레시피 (recipes.js): list/show/run/result/save/archive/restore/delete/export. Writes go through the daemon only.
   async recipeList(a = {}) { return recipes.list(a); },
   async recipeShow(a = {}) { return recipes.show(a); },
@@ -461,7 +603,9 @@ const local = {
   async snapshot(a = {}) {
     const r = await forward('snapshot', a);
     try { const host = new URL(r.url).host; const b = recipes.indexBlock(host, { tab: a.id, url: r.url }); if (b && typeof r.snapshot === 'string') r.snapshot += '\n\n' + b; } catch {}
-    try { const p = profileHint(new URL(r.url).host, String(a.id || '').toLowerCase()); if (p && typeof r.snapshot === 'string') r.snapshot += '\n\n' + p; } catch {}
+    if (!XID.has(String(a.id || '').toLowerCase())) {   // app windows (추가 대상) are not owner profiles: no profile hint
+      try { const p = profileHint(new URL(r.url).host, String(a.id || '').toLowerCase()); if (p && typeof r.snapshot === 'string') r.snapshot += '\n\n' + p; } catch {}
+    }
     return r;
   },
   // open <url>: without --like/--profile, the remembered profile for that site (owner override always wins)
@@ -542,7 +686,8 @@ const local = {
 };
 async function runCommand(name, args) {
   if (Object.prototype.hasOwnProperty.call(local, name)) return local[name](args);   // not inherited (/api/constructor, /api/toString ...)
-  if (['tabs', 'diag', 'run', 'shot', 'front', 'close', 'fill'].includes(name)) return forward(name, args);
+  if (name === 'tabs') return tabsAll(args);   // owner's Chrome + 추가 대상 (r.extra)
+  if (['diag', 'run', 'shot', 'front', 'close', 'fill'].includes(name)) return forward(name, args);
   if (name === 'attached') { await ensureConnected(); return forwardRaw('attached', {}); }   // read-only hygiene check
   throw new Error('unknown command');
 }
@@ -604,7 +749,7 @@ async function quick(cmd, q, body) {
 //   POST /panel/tabs              open tabs (title/domain/profile) ONLY if already connected (+ last-known titles)
 //   POST /panel/active-tab {windowId,index}  the tab the owner is looking at in the panel's window (chat follows it; read-only)
 //   POST /panel/update {check?}    installed vs latest version (public dist repo version.json, cached) + the Claude CLI update message
-//   /panel/chat/*                 per-tab chat, engine Claude or Codex (chat.js): send (SSE, optional engine), watch, thread, threads, stop, reset
+//   /panel/chat/*                 per-tab chat, engine Claude or Codex (chat.js): send (SSE, optional engine), watch, thread, threads, stop, reset, progress (결과: this tab's progress files)
 //   /panel/vault/*                내 정보 (vault.js): list, reveal, save, delete, restore (undo), move, export, import, confirm (민감 입력 확인),
 //                                 note-save, note-delete (메모), bulk-parse (미리보기), bulk-save (한꺼번에 추가)
 // Nothing else. The panel token is never accepted by /api, /q or MCP (they compare against auth.token only).
@@ -873,6 +1018,7 @@ async function panel(req, res) {
         addEvent({ cmd: 'setting', ok: true, label: only === 'chatMcpServers' ? `채팅 도구 설정 저장 (MCP ${v.chatMcp.enabled.length}개)`
           : only === 'chatEngine' ? `채팅 기본 엔진: ${v.chatEngine === 'codex' ? 'Codex' : 'Claude'}`
           : ['chatModel', 'chatEffort', 'codexModel', 'codexEffort'].includes(only) ? `채팅 ${only.startsWith('codex') ? 'Codex' : 'Claude'} ${/Effort/.test(only) ? '추론 강도' : '모델'}: ${v[only] || '기본'}`
+          : only === 'chatTimeoutMin' ? `채팅 시간 제한: ${v.chatTimeoutMin}분`
           : only === 'chatFollowActiveTab' ? `채팅 탭 따라가기 ${v.chatFollowActiveTab ? '켬' : '끔'}`
           : only === 'recipeAutoWrite' ? `작업 후 레시피 자동 정리 ${v.recipeAutoWrite ? '켬' : '끔'}`
           : only && only.startsWith('recipe') || only === 'traceKeepDays' ? `레시피 설정: ${only} ${v[only]}` : `설정 저장 (탭 연결: ${v.attachMode === 'all' ? '모든 탭' : '조작하는 탭만'})` });
@@ -925,7 +1071,7 @@ api.listen(API_PORT, '127.0.0.1', () => {
   tick();
   setInterval(tick, 3000);
 });
-process.on('exit', () => { if (W.child) W.child.kill(); try { chat.stopAll(); } catch {} });
+process.on('exit', () => { if (W.child) W.child.kill(); for (const x of X.values()) { try { if (x.child) x.child.kill(); } catch {} } try { chat.stopAll(); } catch {} });
 
 // ---------- MCP ----------
 function startMcp() {
@@ -1030,8 +1176,20 @@ function formatTabs(r) {
     L.push('[창 없음: 숨은/특수 페이지 - 선택 대상 아님]');
     for (const t of r.hidden) L.push(`  ${t.id}  ${trim(t.host, 22).padEnd(22)} ${trim(t.title, 40)}`);
   }
+  if (r.mainError) L.push(`[내 크롬: 연결 안 됨 — ${trim(r.mainError, 160)}]`);
   const o = Object.entries(r.others).map(([k, v]) => `${k} ${v}`).join(', ');
   if (o) L.push(`(탭 아님, 제외: ${o})`);
+  // 추가 대상: app-launched windows (own debug port, own connection). Same id rules: run/snapshot/shot/front <id>
+  for (const x of Array.isArray(r.extra) ? r.extra : []) {
+    L.push(`[앱 창: ${x.label}${x.profile ? ' · ' + x.profile : ''} · 포트 ${x.port}]${x.ok ? '' : ` 연결 안 됨 — ${trim(x.error, 120)}`}`);
+    if (!x.ok) continue;
+    for (const w of x.windows) {
+      L.push(`  [창 ${w.n}]${w.state && w.state !== 'normal' ? ' (' + w.state + ')' : ''}`);
+      for (const t of w.tabs) L.push(`    ${t.id}  ${w.n}-${String(t.n).padEnd(2)} ${trim(t.host, 22).padEnd(22)} ${trim(t.title, 40)}  ${flagStr(t)}`);
+    }
+    if (!x.windows.length) L.push('    (열린 탭 없음)');
+  }
+  if (Array.isArray(r.extra) && r.extra.length) L.push('(앱 창 = 앱이 지금 자동화 중인 창일 수 있음: run/front는 앱 작업과 겹치지 않게, 새 탭 open은 안 됨)');
   if (Array.isArray(r.closedProfiles) && r.closedProfiles.length)   // 닫힌 프로필 (2026-11-09): open --profile launches them
     L.push(`[닫힌 프로필 · 창 없음 · open <url> --profile "<이름>"이면 크롬이 그 프로필 새 창으로 엶] ${r.closedProfiles.slice(0, 12).map(p => p.name + (pmem.isTest(p) ? ' (테스트용)' : '')).join(', ')}`);
   try {   // 프로필 기억: sites open now first, then the most recent

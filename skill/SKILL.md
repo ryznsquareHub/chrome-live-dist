@@ -62,6 +62,12 @@ MCP 툴(shot은 기본 JPEG, snapshot은 selector/depth/maxChars 지원) (`mcp__
 5. **chrome-live가 연 탭(🆕)**은 뒤에 있어도 클릭·스크린샷이 정상 속도로 된다(명령 중에만 작은 screencast로 렌더링을 깨움). 사용자가 보는 화면을 바꾸지 않으려면 `open --background`를 쓴다. **사용자 탭**은 여전히 백그라운드면 클릭·스크린샷이 멈추므로 필요하면 사용자에게 말하고 `--front`.
 6. 작업이 끝났고 사용자가 원하면 `pause`로 연결을 끊는다. `status`의 `disconnectAfterIdleSec`가 0보다 크면(사용자가 "작업 끝나면 자동으로 끊기"를 켠 것) 작업이 다 끝났을 때 `done`을 실행해 노란 줄을 바로 없앤다. 0이면 `done`을 임의로 부르지 않는다(다음 작업에서 허용 창이 또 뜨므로).
 
+## 앱 창 (추가 대상, 2026-11-26)
+사용자 크롬 말고 **다른 프로그램이 띄운 크롬 창**(예: AI Office Console 디시 노드의 Playwright/Patchright 창)도 볼 수 있다. 그 창이 127.0.0.1 디버그 포트로 떠 있고 `config.json`의 `extraTargetsFiles`(앱이 쓰는 `{targets:[{port,label,profile,appPid}]}` 파일, 창이 닫히면 앱이 지움) 또는 `extraEndpoints`(`[{port,label}]`)에 있으면:
+- `tabs` 끝에 `[앱 창: dc hotdeal1 · <프로필 폴더> · 포트 9340]` 그룹으로 나오고, 그 id로 `run`/`snapshot`/`shot`/`front`/`match`가 된다(`--expect-host`·`--label` 규칙 그대로). 허용 창 없음(사용자 크롬 연결과 별개의 연결).
+- 그 창은 **앱이 지금 자동화 중일 수 있다**: 사용자가 그 창을 고르거나 요청할 때만 쓰고, 읽기(snapshot/shot) 위주로. 클릭·입력(`run`)·`front`는 앱 작업과 겹칠 수 있으니 사용자에게 말하고. 새 탭 `open --like <앱 창 id>`는 거부된다. 프로필 기억은 앱 창을 배우지 않는다.
+- `pause`면 앱 창 연결도 같이 끊긴다. `status`의 `extra`에 대상별 상태.
+
 ## 빠르게: 도구 호출 줄이기 (v13, 2026-10-31)
 도구 호출 1번 = 모델 왕복 ~5초. 호출 수가 곧 걸리는 시간이다(도구 17번 쓴 채팅 = 103초).
 - **묶기**: 클릭 + 입력 + 기다리기 + 확인을 **`run` 스크립트 하나**로 하고, 짧은 요약만 `return`한다(바뀐 것, 페이지의 오류/검증 문구, 다음 단계 힌트). 예: `return { url: page.url(), errors: await page.locator('[role=alert], .error').allInnerTexts() }`. 클릭마다 호출하지 않는다.
@@ -70,6 +76,7 @@ MCP 툴(shot은 기본 JPEG, snapshot은 selector/depth/maxChars 지원) (`mcp__
 - **스크린샷은 화면 배치가 꼭 필요할 때만**(사용자에게 넘길 캡차, 그림으로만 된 위젯, 사용자가 요청한 마지막 확인). 품질은 낮추지 않는다. **채운 뒤엔 여전히 금지.**
 - **폼**: `match` 다음 `fill` **한 번에**(map 전체). 이번 턴에 이미 확인한 것은 다시 확인하지 않는다.
 - 패널 채팅의 Claude는 이 스킬을 불러오지 않는다(필요한 규칙이 시스템 프롬프트에 이미 있음, 불러오면 한 턴 낭비).
+- 패널 채팅 긴 작업(2026-11-30): 시간 제한은 설정 탭 `채팅 시간 제한`(`chatTimeoutMin`, 기본 60분). 여러 항목 수집은 작업 폴더의 `progress-<탭 id>-<작업>.md`(표 하나, 행만 덧붙임, `<!-- next: … -->` 줄)에 몇 개마다 중간 저장(패널 `결과` 버튼에서 실시간 표), 못 끝내면 "계속" 시 이어갈 지점을 남기고, "계속"이면 그 파일부터 읽고 이어서 한다(시스템 프롬프트 LONG JOBS).
 
 ## 프로필 기억 (v20, 2026-11-09 주인 요청) — 사이트마다 로그인된 프로필로
 데몬이 **성공한 작업**(ok인 `run`/`fill`, 레시피 run 포함)마다 그 사이트(정확한 호스트)를 어느 크롬 프로필에서 했는지 기억한다(`%LOCALAPPDATA%\chrome-live\profile-memory.json`, 제목·URL 없음). 실패, snapshot/shot(읽기만), 로그인·계정 호스트(`accounts.google.com`, `nid.naver.com` …), 로그인처럼 보이는 페이지(경로 `/login` 등, 제목 "로그인"), 127.0.0.1/localhost는 배우지 않는다.
