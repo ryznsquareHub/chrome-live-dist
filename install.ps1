@@ -1,7 +1,7 @@
 <#
   chrome-live installer / updater for Windows (no git, no GitHub account, no token).
   Downloads the PUBLIC release repo ryznsquareHub/chrome-live-dist as a zip, copies it into a folder,
-  runs `npm ci`, copies the Claude skill, adds the Startup-folder autostart, (re)starts the daemon and
+  runs `npm ci`, copies the Claude and Codex skills, adds the Startup-folder autostart, (re)starts the daemon and
   registers the MCP server for Claude Code. Running it again = update (same folder, user data kept).
 
   Usage (PowerShell):
@@ -149,7 +149,7 @@ if (($newLock -ne $oldLock) -or -not (Test-Path (Join-Path $Dir 'node_modules\pl
   finally { Pop-Location }
 } else { Say 'dependencies unchanged (npm ci skipped)' }
 
-# ---- 8. Claude skill -----------------------------------------------------------------------------
+# ---- 8. Claude skill + Codex skill (the latter only when ~\.codex exists) -----------------------------------------------------------------------------
 if (-not $NoSkill) {
   & cmd.exe /c ('"' + (Join-Path $Dir 'skill\sync-skill.cmd') + '"')
   if ($LASTEXITCODE -ne 0) { Warn 'WARNING: skill copy failed (run skill\sync-skill.cmd later)' }

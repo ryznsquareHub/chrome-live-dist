@@ -1,4 +1,4 @@
-# chrome-live v2.1.1
+# chrome-live v2.1.2
 
 ## 설치 (Claude Code에 이 메시지를 그대로 붙여 넣으세요)
 
@@ -14,13 +14,10 @@
 평소 쓰는 크롬(이미 열린 탭, 로그인 그대로)에 CDP로 붙어서 Claude Code(또는 Codex)가 **사용자가 고른 탭만** 조작하게 해 주는 Windows용 로컬 데몬 + CLI + MCP + 크롬 사이드 패널(채팅 · 내 정보 자동 기입 · 작업 기록 · 설정)입니다. 새 브라우저를 띄우는 일반 Playwright MCP와 다릅니다.
 
 - 데몬은 `127.0.0.1`에서만 열리고 토큰이 있어야 쓸 수 있습니다. 비밀·상태는 `%LOCALAPPDATA%\chrome-live\`에 둡니다.
-- 사용법(Claude용 규칙): [skill/SKILL.md](skill/SKILL.md) · Codex용: [AGENTS.md](AGENTS.md) · 사이드 패널: [extension/README.md](extension/README.md)
+- 사용법(Claude용 규칙): [skill/SKILL.md](skill/SKILL.md) · Codex용: [AGENTS.md](AGENTS.md)(설치할 때 Codex 스킬도 등록) · 사이드 패널: [extension/README.md](extension/README.md)
 
-## 이번 버전 (v2.1.1, 2026-12-15)
-- 패널 채팅에서 "spawn claude ENOENT" 오류 수정: npm으로 설치한 Claude CLI도 찾음
-- 패널 채팅 결과 창: 수집 중인 결과를 실시간 표로 보기, 복사·CSV 저장
-- 채팅 시간 제한을 설정 탭에서 선택 (기본 60분), 긴 작업은 중간 저장하고 "계속"으로 이어가기
-- 다른 프로그램이 디버그 포트로 띄운 크롬 창도 탭 목록에 표시 (config에 설정한 경우)
+## 이번 버전 (v2.1.2, 2026-12-17)
+- Codex CLI·데스크톱 앱에서도 chrome-live를 스킬로 사용: 설치·업데이트할 때 Codex가 있으면 자동 등록 (새 대화부터)
 
 ## 라이선스
 All rights reserved. 개인용으로 공개한 배포본입니다(오픈소스 라이선스 없음). 재배포·수정 배포는 허락 없이 하지 마세요.

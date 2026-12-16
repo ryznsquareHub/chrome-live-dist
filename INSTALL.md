@@ -29,7 +29,7 @@ Node.js가 없으면 스크립트가 `winget`으로 Node.js LTS를 설치합니�
 | Google Chrome (최신) | `chrome://version` | 설치 |
 | Node.js 18 이상 (LTS 권장) | `node -v` | install이 `winget install OpenJS.NodeJS.LTS`로 설치(또는 직접 설치 후 **새 터미널**) |
 | Claude Code (선택이지만 보통 씀) | `claude --version` | MCP·스킬 등록만 건너뜀. 나중에 설치하고 install을 한 번 더 실행 |
-| Codex CLI (선택) | `codex --version` | 패널 채팅의 Codex 엔진만 비활성 |
+| Codex CLI (선택) | `codex --version` | 패널 채팅의 Codex 엔진과 Codex 스킬만 빠짐. 나중에 설치하고 install을 한 번 더 실행 |
 | git · GitHub 계정 · 토큰 | **필요 없음** | — |
 
 인터넷: `raw.githubusercontent.com`(스크립트·버전 확인), `codeload.github.com`(zip), `registry.npmjs.org`(`npm ci`).
@@ -42,7 +42,7 @@ Node.js가 없으면 스크립트가 `winget`으로 Node.js LTS를 설치합니�
 5. 데몬이 돌고 있었으면 멈춤 → 설치 폴더로 복사(robocopy, **지우는 것 없음**, `config.json`·`node_modules`는 건너뜀)
 6. `AGENTS.md`의 예시 폴더(`C:\path\to\chrome-live`)를 실제 설치 폴더로 바꿈(Codex용)
 7. `npm ci`(package-lock.json이 바뀌었거나 node_modules가 없을 때만)
-8. `skill\sync-skill.cmd` → `%USERPROFILE%\.claude\skills\chrome-live\SKILL.md`(문서의 폴더를 실제 설치 폴더로 바꿔서 복사)
+8. `skill\sync-skill.cmd` → `%USERPROFILE%\.claude\skills\chrome-live\SKILL.md`(문서의 폴더를 실제 설치 폴더로 바꿔서 복사). Codex가 있으면(`%USERPROFILE%\.codex` 폴더) `skill\codex-SKILL.md` → `%USERPROFILE%\.codex\skills\chrome-live\SKILL.md`도 복사 → Codex CLI·데스크톱 앱에서 chrome-live 사용(새 대화부터)
 9. 시작프로그램에 `chrome-live.vbs`(로그온 때 `start-hidden.vbs` = 창 없는 `node server.js`)
 10. 데몬 시작 → `node cli.js status` 응답 확인. 첫 시작 때 `%LOCALAPPDATA%\chrome-live\auth.json`(토큰)이 생김
 11. Claude Code가 있으면 MCP 서버 등록: `chrome-live` = `http://127.0.0.1:18931/mcp`, 헤더 `Authorization: Bearer <auth.json의 token>`(user 범위, 이미 같으면 건너뜀, 토큰은 출력 안 함)
@@ -60,7 +60,7 @@ $top = (Get-ChildItem -Directory "$tmp\x")[0].FullName          # chrome-live-di
 robocopy $top $dir /E /XD node_modules .git /XF config.json
 Remove-Item -Recurse -Force $tmp
 cd $dir; npm.cmd ci
-skill\sync-skill.cmd                                              # Claude 스킬 복사(경로 자동 치환)
+skill\sync-skill.cmd                                              # Claude·Codex 스킬 복사(경로 자동 치환)
 Set-Content -Encoding ASCII "$([Environment]::GetFolderPath('Startup'))\chrome-live.vbs" "CreateObject(""WScript.Shell"").Run ""wscript.exe //nologo """"$dir\start-hidden.vbs"""""", 0, False"
 wscript.exe //nologo "$dir\start-hidden.vbs"; Start-Sleep 3; node cli.js status
 ```
@@ -102,4 +102,4 @@ claude mcp add --transport http -s user chrome-live http://127.0.0.1:18931/mcp -
 | `tabs`가 연결 안 됨 | 4-1 토글 확인, 크롬의 허용 창 확인 |
 
 ## 7. 제거
-시작프로그램의 `chrome-live.vbs` 삭제 → `node <설치 폴더>\cli.js status`의 `pid`로 `taskkill /PID <pid> /T /F` → `claude mcp remove chrome-live -s user` → `%USERPROFILE%\.claude\skills\chrome-live` 삭제 → 확장 프로그램 삭제(프로필마다) → 설치 폴더 삭제. 내 정보·기억까지 지우려면 `%LOCALAPPDATA%\chrome-live`도 삭제(되돌릴 수 없음).
+시작프로그램의 `chrome-live.vbs` 삭제 → `node <설치 폴더>\cli.js status`의 `pid`로 `taskkill /PID <pid> /T /F` → `claude mcp remove chrome-live -s user` → `%USERPROFILE%\.claude\skills\chrome-live`와 `%USERPROFILE%\.codex\skills\chrome-live` 삭제 → 확장 프로그램 삭제(프로필마다) → 설치 폴더 삭제. 내 정보·기억까지 지우려면 `%LOCALAPPDATA%\chrome-live`도 삭제(되돌릴 수 없음).
